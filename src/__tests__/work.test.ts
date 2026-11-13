@@ -273,3 +273,44 @@ test("job context contains an AbortSignal", async (t) => {
     await worker.work();
   });
 });
+
+test(".handle() FAILs jobtypes that only exist on Object.prototype", async (t) => {
+  const jobtypes = ["toString", "constructor", "hasOwnProperty"];
+  const jobs = jobtypes.map((jobtype, i) => ({
+    jid: `proto-${i}`,
+    jobtype,
+    args: [1],
+    queue: "default",
+  }));
+  const outcomes: string[] = [];
+
+  await mocked(async (server, port) => {
+    let worker: Worker;
+
+    await new Promise<void>((resolve) => {
+      const record = (outcome: string, jid: string) => {
+        outcomes.push(`${outcome} ${jid}`);
+        if (outcomes.length === jobs.length) resolve();
+      };
+      const queue = jobs.slice();
+      server
+        .on("BEAT", mocked.beat())
+        .on("FETCH", ({ socket }) =>
+          mocked.fetch(queue.shift() || null)({ socket })
+        )
+        .on("ACK", ({ data, socket }) => {
+          mocked.ok()({ socket });
+          record("ACK", data.jid);
+        })
+        .on("FAIL", ({ data, socket }) => {
+          mocked.ok()({ socket });
+          record("FAIL", data.jid);
+        });
+      worker = create({ port });
+      worker.work();
+    });
+    await worker!.stop();
+  });
+
+  t.deepEqual(outcomes, ["FAIL proto-0", "FAIL proto-1", "FAIL proto-2"]);
+});

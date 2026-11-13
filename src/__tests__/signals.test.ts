@@ -469,3 +469,98 @@ test("jobs are FAILed after the AbortSignal is sent during a hard shutdown and h
     ]);
   });
 });
+
+test(".stop() waits for and ACKs a job delivered by an in-flight FETCH", async (t) => {
+  const job = { jid: "inflight-1", jobtype: "late", args: [], queue: "default" };
+  const events: string[] = [];
+  const errors: Error[] = [];
+
+  await mocked(async (server, port) => {
+    let delivered = false;
+    const fetching = new Promise<void>((resolve) => {
+      server
+        .on("BEAT", mocked.beat())
+        .on("FETCH", ({ socket }: ServerControl) => {
+          if (delivered) return mocked.fetch(null)({ socket });
+          delivered = true;
+          // the worker is told to stop while this FETCH is outstanding
+          resolve();
+          sleep(50).then(() => mocked.fetch(job)({ socket }));
+        })
+        .on("ACK", ({ data, socket }: ServerControl) => {
+          events.push(`ACK ${(data as unknown as JobPayload).jid}`);
+          mocked.ok()({ socket });
+        });
+    });
+
+    const worker = create({
+      port,
+      concurrency: 2,
+      registry: {
+        late: async () => {
+          events.push("START");
+          await sleep(50);
+          events.push("FINISH");
+        },
+      },
+    });
+    worker.on("error", (error) => errors.push(error));
+
+    await worker.work();
+    await fetching;
+    await worker.stop();
+    events.push("STOPPED");
+  });
+
+  t.deepEqual(errors, []);
+  t.deepEqual(events, ["START", "FINISH", "ACK inflight-1", "STOPPED"]);
+});
+
+test(".stop() can be called repeatedly and shuts down once", async (t) => {
+  await mocked(async (server, port) => {
+    let ends = 0;
+    server
+      .on("BEAT", mocked.beat())
+      .on("FETCH", mocked.fetch(null))
+      .on("END", () => (ends += 1));
+    const worker = create({ port });
+    const errors: Error[] = [];
+    worker.on("error", (error) => errors.push(error));
+
+    await worker.work();
+    const first = worker.stop();
+    const second = worker.stop();
+    t.is(first, second);
+    await Promise.all([first, second]);
+    await worker.stop();
+
+    t.deepEqual(errors, []);
+    t.true(ends >= 1);
+  });
+});
+
+test(".work() after .quiet() does not leak heartbeats or signal handlers", async (t) => {
+  await mocked(async (server, port) => {
+    server.on("BEAT", mocked.beat()).on("FETCH", async ({ socket }) => {
+      await sleep(10);
+      mocked.fetch(null)({ socket });
+    });
+    const listenersBefore = process.listenerCount("SIGTERM");
+    const worker = create({ port, beatInterval: 0.02 });
+    const errors: Error[] = [];
+    worker.on("error", (error) => errors.push(error));
+
+    await worker.work();
+    worker.quiet();
+    await worker.work();
+    t.is(process.listenerCount("SIGTERM"), listenersBefore + 1);
+
+    await worker.stop();
+    // a heartbeat timer left over from the first work() would fire here and
+    // fail against the closed client
+    await sleep(100);
+
+    t.is(process.listenerCount("SIGTERM"), listenersBefore);
+    t.deepEqual(errors, []);
+  });
+});

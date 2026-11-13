@@ -109,7 +109,9 @@ export class Client {
     this.labels = options.labels || [];
     this.wid = options.wid;
     this.connectionFactory = new ConnectionFactory({
-      host: options.host || url.hostname || "127.0.0.1",
+      // URL keeps the brackets around IPv6 literals; net.connect rejects them
+      host:
+        options.host || url.hostname.replace(/^\[(.*)\]$/, "$1") || "127.0.0.1",
       port: options.port || url.port || 7419,
       handshake: this.handshake.bind(this),
       tlsOptions: options.tlsOptions || undefined,
@@ -330,7 +332,7 @@ For the best performance, consider pushing ~1000 jobs at a time to the server.
         "FAIL",
         encode({
           message: e.message,
-          errtype: `${(e as NodeJS.ErrnoException).code}`,
+          errtype: `${(e as NodeJS.ErrnoException).code || e.name || "Error"}`,
           backtrace: (e.stack || "").split("\n").slice(0, 100),
           jid,
         }),

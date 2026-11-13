@@ -8,6 +8,8 @@ import { TLSSocket, SecureContextOptions, connect as tlsConnect } from "tls";
 const debug = makeDebug("faktory-worker:connection");
 
 const SOCKET_TIMEOUT = 10000;
+// how long to wait for the server to hang up after END before destroying the socket
+const CLOSE_TIMEOUT = 3000;
 
 /**
  * A command to send the server in array form
@@ -67,6 +69,8 @@ export class Connection extends EventEmitter {
   parser: RedisParser;
   lastError: Error;
   tlsOptions?: SecureContextOptions;
+  closeTimeout: number;
+  private closed?: Promise<void>;
 
   /**
    * @param {Number} port the port to connect on
@@ -83,6 +87,7 @@ export class Connection extends EventEmitter {
     this.port = port;
     this.tlsOptions = tlsOptions;
     this.connected = false;
+    this.closeTimeout = CLOSE_TIMEOUT;
     this.pending = [];
     this.parser = new RedisParser({
       returnReply: (response: string) => this.pending.pop()?.resolve(response),
@@ -150,7 +155,9 @@ export class Connection extends EventEmitter {
    * @private
    */
   private clearPending(err: Error) {
-    this.pending.forEach(({ reject }) => reject(err));
+    const pending = this.pending;
+    this.pending = [];
+    pending.forEach(({ reject }) => reject(err));
   }
 
   /**
@@ -213,6 +220,12 @@ export class Connection extends EventEmitter {
     debug("SEND: %s", commandString);
 
     return new Promise((resolve, reject) => {
+      if (!this.connected || this.closing) {
+        // the socket will never deliver a response; a request queued now
+        // would never settle
+        reject(this.lastError || new Error("Connection closed"));
+        return;
+      }
       this.socket.write(`${commandString}\r\n`);
       this.pending.unshift({
         resolve: (message) => {
@@ -238,16 +251,25 @@ export class Connection extends EventEmitter {
    * @return {Promise} resolved when underlying socket emits "close"
    */
   async close(): Promise<void> {
-    if (!this.connected) return;
-    if (this.closing) return;
+    if (!this.connected) {
+      // still connecting: there is nothing to say goodbye to, but the socket
+      // must not be left to connect in the background
+      if (this.socket?.connecting) this.socket.destroy();
+      return;
+    }
+    if (this.closing && this.closed) return this.closed;
     this.closing = true;
-    return new Promise<void>((resolve) =>
-      this.socket
-        ?.once("close", () => {
-          this.socket.removeAllListeners();
-          resolve();
-        })
-        ?.end("END\r\n")
-    );
+    this.closed = new Promise<void>((resolve) => {
+      const socket = this.socket;
+      // if the server never hangs up (unreachable, half-open), don't wait forever
+      const forceClose = setTimeout(() => socket.destroy(), this.closeTimeout);
+      socket.once("close", () => {
+        clearTimeout(forceClose);
+        socket.removeAllListeners();
+        resolve();
+      });
+      socket.end("END\r\n");
+    });
+    return this.closed;
   }
 }

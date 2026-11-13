@@ -174,8 +174,17 @@ export function create(): FaktoryControl {
      */
     work(options: WorkerOptions = {}): Promise<Worker> {
       if (worker) throw new Error("can only call .work once per singleton");
-      worker = new Worker(Object.assign({}, options, { registry, middleware }));
-      return worker.work();
+      const started = new Worker(
+        Object.assign({}, options, { registry, middleware })
+      );
+      worker = started;
+      return started.work().catch(async (error) => {
+        // the worker never started (e.g. server unreachable). Release it so
+        // the caller can retry, and close its pool so it stops reconnecting.
+        if (worker === started) worker = undefined;
+        await started.stop().catch(() => undefined);
+        throw error;
+      });
     },
 
     /**

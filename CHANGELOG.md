@@ -1,3 +1,20 @@
+## 4.7.2 | 2026-11-13
+
+Bugfixes:
+
+- A job delivered by a FETCH that was still in flight when `worker.stop()` was called is now processed and ACKed before the client closes. Previously the job ran but its ACK failed with "pool is draining", leaving it reserved until its reservation expired.
+- Calling `worker.work()` again after `worker.quiet()` no longer leaks the previous heartbeat timer and signal handlers (which kept the process alive after `stop()`), and no longer replaces the `AbortSignal` held by jobs that are still running.
+- `worker.stop()` is idempotent: repeated calls (signals, repeated `terminate` heartbeats) share one shutdown. A failed stop triggered by a `terminate` heartbeat is emitted as a worker `error` instead of an unhandled rejection.
+- Sending a command on a connection that has already closed now rejects instead of never settling.
+- Closing a connection no longer waits forever when the server never hangs up; the socket is destroyed after 3 seconds.
+- Connecting now fails after 10 seconds if the server accepts the connection but never completes the handshake, instead of hanging.
+- A connection whose handshake fails is now closed instead of leaking its socket on every retry.
+- Jobs whose jobtype matches a property inherited from `Object.prototype` (e.g. `toString`, `constructor`) are now FAILed as unregistered instead of being silently ACKed.
+- `FAIL` now reports the error's name (e.g. `TypeError`) as `errtype` when the error has no `code`. Previously it sent the string `"undefined"`.
+- `faktory.work()` can be called again after it fails to start, and the worker that failed to start no longer keeps reconnecting in the background.
+- IPv6 hosts in the connection URL (e.g. `tcp://[::1]:7419`) now connect.
+- Invalid weights for weighted queues (fractional, negative, `NaN`) now throw a descriptive error instead of `RangeError: Invalid array length`.
+
 ## 4.7.0 | 2024-12-17
 
 Features:

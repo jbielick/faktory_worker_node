@@ -7,6 +7,16 @@ export function strictlyOrdered(queues: string[]): () => string[] {
 export function weightedRandom(queuesAndWeights: {
   [string: string]: number;
 }): () => string[] {
+  for (const [queue, weight] of Object.entries(queuesAndWeights)) {
+    if (
+      typeof weight === "number" &&
+      (!Number.isInteger(weight) || weight < 0)
+    ) {
+      throw new Error(
+        `queue weight must be a non-negative integer, got ${weight} for queue "${queue}"`
+      );
+    }
+  }
   const raffleDrum: string[] = Object.entries(queuesAndWeights).flatMap(
     ([queue, weight]) => new Array(weight).fill(queue)
   );
