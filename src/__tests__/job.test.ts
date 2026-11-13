@@ -91,7 +91,7 @@ test("set at: set the scheduled job time", (t) => {
   const job = new Job("test", new Client());
   const jobAt = new Date();
 
-  job.at = new Date();
+  job.at = jobAt;
 
   const data = job.toJSON();
   t.is(data.at, jobAt.toISOString());

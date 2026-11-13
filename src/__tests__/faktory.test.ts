@@ -108,3 +108,31 @@ test("exports .work", (t) => {
 test("exports .stop", (t) => {
   t.is(typeof require("../faktory").stop, "function");
 });
+
+test(".work() can be retried after it fails to start", async (t) => {
+  await mocked(async (server, port) => {
+    let beats = 0;
+    server
+      .on("BEAT", ({ socket }) => {
+        beats += 1;
+        if (beats === 1) {
+          socket.write("-ERR not ready\r\n");
+        } else {
+          socket.write("+OK\r\n");
+        }
+      })
+      .on("FETCH", async ({ socket }) => {
+        await sleep(10);
+        socket.write("$-1\r\n");
+      });
+    const faktory = create();
+
+    await t.throwsAsync(faktory.work({ port, concurrency: 1 }), {
+      message: /not ready/,
+    });
+    const worker = await faktory.work({ port, concurrency: 1 });
+
+    t.true(worker instanceof Worker);
+    await faktory.stop();
+  });
+});

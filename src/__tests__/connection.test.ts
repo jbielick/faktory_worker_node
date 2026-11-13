@@ -1,4 +1,5 @@
 import test, { ExecutionContext } from "ava";
+import { AddressInfo, Socket, createServer } from "net";
 
 import { Connection } from "../connection";
 import { mocked, registerCleaner, withCallback } from "./_helper";
@@ -126,5 +127,64 @@ test("#send: emits timeout when exceeds deadline", async (t) => {
     conn.on("timeout", () => (acc += "To"));
     await conn.send(["INFO"]);
     t.is(acc, "To");
+  });
+});
+
+test("#send: rejects instead of hanging when the connection has closed", async (t) => {
+  await mocked(async (server, port) => {
+    const sockets: Socket[] = [];
+    server.on("connection", (socket) => sockets.push(socket));
+    const conn = new Connection(port, "127.0.0.1");
+    conn.on("error", () => {});
+    await conn.open();
+    const closed = new Promise((resolve) => conn.once("close", resolve));
+    sockets.forEach((socket) => socket.destroy());
+    await closed;
+
+    await t.throwsAsync(conn.send(["INFO"]), { message: /closed/i });
+  });
+});
+
+test("#close: rejects requests that are still pending", async (t) => {
+  await mocked(async (server, port) => {
+    // never answer INFO
+    server.on("INFO", () => {});
+    const conn = new Connection(port, "127.0.0.1");
+    await conn.open();
+    const pending = conn.send(["INFO"]);
+    await conn.close();
+
+    await t.throwsAsync(pending, { message: /closed/i });
+    t.is(conn.pending.length, 0);
+  });
+});
+
+test("#close: resolves when the server never hangs up", async (t) => {
+  // allowHalfOpen keeps the server side open after the client's END/FIN,
+  // like a peer that has become unreachable
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    socket.on("error", () => {});
+    socket.write('+HI {"v":2}\r\n');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+
+  const conn = new Connection(port, "127.0.0.1");
+  conn.closeTimeout = 50;
+  await conn.open();
+  await conn.close();
+
+  t.is(conn.connected, false);
+  server.close();
+});
+
+test("#close: concurrent calls resolve after the connection is closed", async (t) => {
+  await mocked(async (_, port) => {
+    const conn = new Connection(port, "127.0.0.1");
+    await conn.open();
+    const first = conn.close();
+    await conn.close();
+    t.is(conn.connected, false);
+    await first;
   });
 });

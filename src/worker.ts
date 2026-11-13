@@ -67,6 +67,9 @@ export class Worker extends EventEmitter {
   private execute: ComposedMiddleware<Context>;
   private pulse: NodeJS.Timeout;
   private untrapSignals?: () => void;
+  private readonly fetching: Set<Promise<void>> = new Set();
+  private generation = 0;
+  private stopping?: Promise<void>;
   readonly client: Client;
 
   /**
@@ -118,24 +121,49 @@ export class Worker extends EventEmitter {
     this.on("error", this.onerror);
   }
 
-  private async tick(): Promise<void> {
+  private async tick(generation: number): Promise<void> {
+    // a later call to work() started a new loop; let this one end
+    if (generation !== this.generation) return;
     if (this.quieted) return;
     if (this.abortCtl.signal.aborted) return;
     try {
       if (this.working.size >= this.concurrency) {
         await Promise.race(this.working.values());
       } else {
-        const job = await this.fetch();
-        if (job) {
-          this.working.set(job, this.handle(job));
+        const fetching = this.fetchAndHandle();
+        this.fetching.add(fetching);
+        try {
+          await fetching;
+        } finally {
+          this.fetching.delete(fetching);
         }
       }
     } catch (e) {
       this.emit("error", e);
       await sleep(1000);
     } finally {
-      this.tick();
+      this.tick(generation);
     }
+  }
+
+  /**
+   * Fetches a job and starts handling it. A FETCH can be in flight when the
+   * worker is told to stop, and the server may still answer it with a job.
+   * That job is reserved for this worker, so it has to be accounted for rather
+   * than dropped.
+   *
+   * @private
+   */
+  private async fetchAndHandle(): Promise<void> {
+    const job = await this.fetch();
+    if (!job) return;
+    if (this.abortCtl.signal.aborted) {
+      // hard shutdown already happened; hand the job back for a retry instead
+      // of leaving it reserved until its reservation expires
+      await this[fail](job, this.abortCtl.signal.reason);
+      return;
+    }
+    this.working.set(job, this.handle(job));
   }
 
   /**
@@ -149,9 +177,15 @@ export class Worker extends EventEmitter {
   async work(): Promise<Worker> {
     debug("work concurrency=%i", this.concurrency);
     this.quieted = false;
-    this.abortCtl = new AbortController();
+    // work() may be called again to resume after quiet(). Jobs still running
+    // from before hold this signal, so it must survive the restart.
+    if (!this.abortCtl) this.abortCtl = new AbortController();
     this.execute = createExecutionChain(this.middleware, this.registry);
     await this.beat();
+    // replace, rather than stack, the heartbeat and signal handlers of a
+    // previous call
+    clearInterval(this.pulse);
+    this.untrapSignals?.();
     this.pulse = setInterval(async () => {
       try {
         await this.beat();
@@ -163,7 +197,8 @@ export class Worker extends EventEmitter {
       }
     }, this.beatInterval);
     this.untrapSignals = this.trapSignals();
-    this.tick();
+    this.generation += 1;
+    this.tick(this.generation);
     return this;
   }
 
@@ -181,7 +216,14 @@ export class Worker extends EventEmitter {
    *
    * @return {promise} resolved when worker stops
    */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    // stop can be requested more than once (signals, repeated "terminate"
+    // heartbeats, user code); every caller gets the same shutdown
+    if (!this.stopping) this.stopping = this.shutdown();
+    return this.stopping;
+  }
+
+  private async shutdown(): Promise<void> {
     debug("stop");
     this.quiet();
 
@@ -217,6 +259,8 @@ export class Worker extends EventEmitter {
     };
 
     const allJobsComplete = async (): Promise<void> => {
+      // a FETCH sent before the worker was quieted may still deliver a job
+      await Promise.allSettled([...this.fetching]);
       debug(
         `awaiting ${this.working.size} job${
           this.working.size > 1 ? "s" : ""
@@ -266,7 +310,7 @@ export class Worker extends EventEmitter {
         this.quiet();
         break;
       case "terminate":
-        this.stop();
+        this.stop().catch((e) => this.emit("error", e));
         break;
       default:
         break;

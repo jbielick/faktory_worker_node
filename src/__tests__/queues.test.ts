@@ -20,3 +20,11 @@ test("weightedRandom: always returns all queues", (t) => {
     t.deepEqual(qfn().sort(), ["one", "ten", "twenty"].sort());
   }
 });
+
+test("weightedRandom: rejects weights that are not non-negative integers", (t) => {
+  for (const weight of [1.5, -1, NaN]) {
+    t.throws(() => weightedRandom({ one: weight, two: 1 }), {
+      message: /queue weight must be a non-negative integer/,
+    });
+  }
+});

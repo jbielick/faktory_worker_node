@@ -76,8 +76,11 @@ export const mocked = async (fn: ServerUser): Promise<unknown> => {
     server.listen({ port, host: "127.0.0.1" }, async () => {
       try {
         resolve(await fn(server, port));
+      } catch (error) {
+        // surface failures from the test body instead of swallowing them
+        reject(error);
       } finally {
-        server.close(resolve);
+        server.close();
       }
     });
   });
@@ -90,8 +93,11 @@ export const mockedTLS = async (fn: ServerUser): Promise<unknown> => {
     server.listen({ port, host: "127.0.0.1" }, async () => {
       try {
         resolve(await fn(server, port));
+      } catch (error) {
+        // surface failures from the test body instead of swallowing them
+        reject(error);
       } finally {
-        server.close(resolve);
+        server.close();
       }
     });
   });

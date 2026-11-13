@@ -5,6 +5,9 @@ import { sleep } from "./utils";
 
 const debug = makeDebug("faktory-worker:connection-pool");
 
+// how long a new connection may take to connect and complete the handshake
+const CONNECT_TIMEOUT = 10000;
+
 type handshaker = {
   (conn: Connection, greeting: Greeting): Promise<string>;
 };
@@ -20,6 +23,7 @@ export class ConnectionFactory implements Factory<Connection> {
   handshake: handshaker;
   tlsOptions: ConnectionOptions["tlsOptions"];
   attempts: number;
+  connectTimeout: number;
   onConnectionError: (err: Error) => void;
 
   /**
@@ -45,6 +49,7 @@ export class ConnectionFactory implements Factory<Connection> {
     this.handshake = handshake;
     this.tlsOptions = tlsOptions;
     this.attempts = 0;
+    this.connectTimeout = CONNECT_TIMEOUT;
     this.onConnectionError = console.error.bind(console);
   }
 
@@ -57,11 +62,23 @@ export class ConnectionFactory implements Factory<Connection> {
     debug("+1");
     const connection = new Connection(this.port, this.host, this.tlsOptions);
     connection.on("error", this.onConnectionError);
+    // a server that accepts the connection but never greets (wrong port,
+    // TLS/plaintext mismatch, stalled proxy) would otherwise hang forever
+    const deadline = setTimeout(() => {
+      connection.socket?.destroy(
+        new Error(
+          `timed out connecting to faktory server at ${this.host}:${this.port} after ${this.connectTimeout}ms`
+        )
+      );
+    }, this.connectTimeout);
     try {
       const greeting = await connection.open();
       await this.handshake(connection, greeting);
       this.attempts = 0;
     } catch (e) {
+      clearTimeout(deadline);
+      // don't leak the socket of a connection that will never be used
+      connection.close().catch(() => undefined);
       this.attempts += 1;
       const napTime = 200 * Math.min(this.attempts, 20);
       debug(
@@ -72,6 +89,7 @@ export class ConnectionFactory implements Factory<Connection> {
       await sleep(napTime);
       throw e;
     }
+    clearTimeout(deadline);
     return connection;
   }
 

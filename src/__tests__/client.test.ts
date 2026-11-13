@@ -2,11 +2,14 @@ import test from "ava";
 
 import { Client } from "../client";
 import { Job, JobPayload } from "../job";
+import { AddressInfo, createServer } from "net";
 import {
   mocked,
   mockedTLS,
   clientTLSOptions,
   registerCleaner,
+  ServerControl,
+  sleep,
 } from "./_helper";
 
 registerCleaner(test);
@@ -443,3 +446,67 @@ test("#job: SUCCESS, pushBulk resolves with the empty json", async (t) => {
 });
 
 test.skip("shutdown: shutsdown before timeout", async (t) => {});
+
+test("#new: strips brackets from an IPv6 host in the url", (t) => {
+  const client = new Client({ url: "tcp://[::1]:7419" });
+  t.is(client.connectionFactory.host, "::1");
+});
+
+test("#fail: sends the error name as errtype", async (t) => {
+  const errtypes: string[] = [];
+  await mocked(async (server, port) => {
+    server.on("FAIL", ({ data, socket }: ServerControl) => {
+      errtypes.push((data as unknown as { errtype: string }).errtype);
+      socket.write("+OK\r\n");
+    });
+    const client = new Client({ port });
+    await client.fail("123", new TypeError("boom"));
+    await client.fail(
+      "123",
+      Object.assign(new Error("missing"), { code: "ENOENT" })
+    );
+    await client.close();
+  });
+  t.deepEqual(errtypes, ["TypeError", "ENOENT"]);
+});
+
+test("connection factory closes the socket when the handshake fails", async (t) => {
+  let open = 0;
+  const server = createServer((socket) => {
+    open += 1;
+    socket.on("close", () => (open -= 1));
+    socket.on("error", () => {});
+    socket.resume();
+    // unsupported protocol version fails the handshake client-side
+    socket.write('+HI {"v":3}\r\n');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+
+  const client = new Client({ port });
+  await t.throwsAsync(client.connect(), { message: /version mismatch/ });
+  await sleep(50);
+
+  t.is(open, 0);
+  server.close();
+});
+
+test("connection factory gives up on a server that never greets", async (t) => {
+  let open = 0;
+  const server = createServer((socket) => {
+    open += 1;
+    socket.on("close", () => (open -= 1));
+    socket.on("error", () => {});
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+
+  const client = new Client({ port });
+  client.connectionFactory.connectTimeout = 50;
+  client.connectionFactory.onConnectionError = () => {};
+  await t.throwsAsync(client.connect(), { message: /timed out connecting/ });
+  await sleep(50);
+
+  t.is(open, 0);
+  server.close();
+});

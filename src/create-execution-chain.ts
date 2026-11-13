@@ -21,7 +21,11 @@ export default function createExecutionChain(
       const {
         job: { jobtype },
       } = ctx;
-      ctx.fn = registry[jobtype];
+      // own properties only: a jobtype like "toString" or "constructor" must
+      // not resolve to a function inherited from Object.prototype
+      ctx.fn = Object.prototype.hasOwnProperty.call(registry, jobtype)
+        ? registry[jobtype]
+        : undefined;
       return next();
     },
     async function callJobFn(ctx, next) {
