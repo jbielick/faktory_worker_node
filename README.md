@@ -51,7 +51,7 @@ const faktory = require("faktory-worker");
 
   // rejected is a dictionary of [jid]: { payload, reason } if any failed to enqueue
   for (const [jid, { payload, reason }] of Object.entries(rejected)) {
-    console.error(`Faild to push job for image ${payload.args[0].id}`);
+    console.error(`Failed to push job for image ${payload.args[0].id}`);
   }
 
   await client.close(); // reuse client if possible! remember to disconnect!
